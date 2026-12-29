@@ -1,5 +1,6 @@
-"""A read that fails halfway: ffmpeg ends with exit code 0 and says so, or says nothing and the
-sound is short. ffmpeg and ffprobe here are scripts that do just that."""
+"""A read that fails halfway: ffmpeg ends with exit code 0 and says so (ffmpeg and ffprobe here
+are scripts that do just that). And files that are whole or playable, made by ffmpeg, whose sound
+is shorter than some figure says: none of them fails."""
 
 from __future__ import annotations
 
@@ -52,8 +53,8 @@ if {on!r} in sys.argv:
     return make
 
 
-def read_title(tmp_path: Path) -> job.Title:
-    t = job.Title(id="t", name="T", original=tmp_path / "original.mkv")
+def read_title(tmp_path: Path, path: Path | None = None) -> job.Title:
+    t = job.Title(id="t", name="T", original=path or tmp_path / "original.mkv")
     ready = {"t": threading.Event()}
     job.read_ahead([t], tmp_path, None, ready)
     return t
@@ -63,7 +64,6 @@ def read_title(tmp_path: Path) -> job.Title:
     ({"said": SAID}, "Input/output error"),
     ({"said": "[matroska,webm @ 0x1] Read error"}, "Read error"),
     ({"probe_said": "original.mkv: Stale file handle\n"}, "Stale file handle"),
-    ({"seconds": 30.0}, "only 30.0 s of 60.0 s"),
 ])
 def test_sound_read_in_part_is_not_transcribed(tmp_path, tools, fault, why):
     tools(**fault)
@@ -106,11 +106,13 @@ def decoder(tmp_path: Path, seconds: float) -> None:
            f"sys.stdin.buffer.read(); open(sys.argv[-1], 'wb').write(b'x' * (44 + int({seconds} * 32000)))")
 
 
-def test_a_short_decode_of_a_rendition_is_an_error(tmp_path, tools):
-    tools()
+def test_sound_shorter_than_its_source_says_is_said_and_kept(tmp_path, tools, capsys):
+    tools(seconds=30.0)
+    assert read_title(tmp_path).error is None and (tmp_path / "t.wav").exists()
+    assert "30.0 s of sound were taken out where the source says 60.0 s" in capsys.readouterr().err
     decoder(tmp_path, 25.0)
-    with pytest.raises(RuntimeError, match="only 25.0 s of 40.0 s"):
-        asr.extract(rendition(tmp_path / "a0", [0, 1, 2, 3]), tmp_path / "a.wav")
+    asr.extract(rendition(tmp_path / "a0", [0, 1, 2, 3]), tmp_path / "a.wav")
+    assert "25.0 s of sound were taken out where the source says 40.0 s" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("present, left", [([0, 1, 2, 3], None), ([1, 2], [[0.0, 10.0], [30.0, 40.0]]),
@@ -128,15 +130,75 @@ def test_sound_outside_the_segments_decoded_is_named(tmp_path, tools, monkeypatc
     assert (named in capsys.readouterr().err) if left else ("not transcribed" not in capsys.readouterr().err)
 
 
-@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg makes the file")
+real = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg makes the file")
+
+
+def ffmpeg(*args) -> None:
+    subprocess.run(["ffmpeg", "-v", "error", "-y", *map(str, args)], check=True)
+
+
+def movie(path: Path, *more: str, picture: int = 60, sound: int = 60, codec: str = "aac") -> Path:
+    ffmpeg("-f", "lavfi", "-i", f"color=c=black:s=64x64:d={picture}", "-f", "lavfi", "-i", f"sine=d={sound}",
+           "-c:v", "mpeg4", "-c:a", codec, *more, path)
+    return path
+
+
+def taken(path: Path) -> float:
+    """The seconds of sound read_ahead takes out of the file, which must not fail."""
+    t = read_title(path.parent, path)
+    assert t.error is None
+    return asr.wav_seconds(t.wav)
+
+
+@real
 @pytest.mark.parametrize("name", ["a.mkv", "a.mp4", "a.ts"])
-def test_a_healthy_files_late_sound_is_as_long_as_the_file_says(tmp_path, name):
-    """The sound starts 5 s into the file: the length it is held against is the sound's alone."""
+def test_late_sound_is_held_against_its_own_length(tmp_path, capsys, name):
     path = tmp_path / name
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=64x64:d=15",
-                    "-itsoffset", "5", "-f", "lavfi", "-i", "sine=d=10", "-map", "0:v", "-map", "1:a",
-                    "-c:v", "mpeg4", "-c:a", "aac", str(path)], check=True)
-    stream = original.audio_streams(original.probe(path))[0]
-    assert stream.seconds == pytest.approx(10.0, abs=0.5)
-    original.extract(path, stream, tmp_path / "a.wav")
-    assert asr.wav_seconds(tmp_path / "a.wav") == pytest.approx(10.0, abs=0.5)
+    ffmpeg("-f", "lavfi", "-i", "color=c=black:s=64x64:d=15", "-itsoffset", "5", "-f", "lavfi", "-i", "sine=d=10",
+           "-map", "0:v", "-map", "1:a", "-c:v", "mpeg4", "-c:a", "aac", path)
+    assert original.audio_streams(original.probe(path))[0].seconds == pytest.approx(10.0, abs=0.5)
+    original.extract(path, original.audio_streams(original.probe(path))[0], tmp_path / "a.wav")
+    assert "taken out" not in capsys.readouterr().err
+
+
+@real
+def test_sound_shorter_than_the_picture_without_duration_tags(tmp_path):
+    path = movie(tmp_path / "original.mkv", sound=50)
+    path.write_bytes(path.read_bytes().replace(b"DURATION", b"XURATION"))  # ffmpeg always writes the tags
+    assert not [k for s in original.probe(path)["streams"] for k in s.get("tags", {}) if "DURATION" in k.upper()]
+    assert taken(path) == pytest.approx(50.0, abs=0.5)
+
+
+@real
+def test_a_cut_file_that_keeps_its_longer_sources_duration_tag(tmp_path, capsys):
+    whole = movie(tmp_path / "whole.mkv", "-metadata:s:a", "DURATION-eng=00:01:00.000000000")
+    path = tmp_path / "original.mkv"
+    ffmpeg("-i", whole, "-t", "30", "-map", "0", "-c", "copy", path)
+    assert taken(path) == pytest.approx(30.0, abs=0.5)
+    assert "taken out" not in capsys.readouterr().err  # the file's own tag, not the one left over
+
+
+GAP = ("-af", "aselect='not(between(t,20,28))'")
+
+
+@real
+@pytest.mark.parametrize("name", ["original.mkv", "original.mp4", "original.ts"])
+def test_sound_with_a_gap_in_its_timestamps(tmp_path, name):
+    assert taken(movie(tmp_path / name, *GAP)) == pytest.approx(52.0, abs=0.5)
+
+
+@real
+def test_a_rendition_with_a_gap_in_its_timestamps(tmp_path):
+    ffmpeg("-f", "lavfi", "-i", "sine=d=60", *GAP, "-c:a", "aac", "-f", "hls", "-hls_time", "10",
+           "-hls_playlist_type", "vod", "-hls_segment_type", "fmp4", tmp_path / "playlist.m3u8")
+    asr.extract(tmp_path, tmp_path / "a.wav")
+    assert asr.wav_seconds(tmp_path / "a.wav") == pytest.approx(52.0, abs=0.5)
+
+
+@real
+def test_a_damaged_file_that_still_plays(tmp_path):
+    path = movie(tmp_path / "original.mkv", codec="ac3")
+    data = bytearray(path.read_bytes())
+    data[len(data) // 2:len(data) // 2 + len(data) // 15] = bytes(len(data) // 15)
+    path.write_bytes(data)
+    assert 45.0 < taken(path) < 57.0

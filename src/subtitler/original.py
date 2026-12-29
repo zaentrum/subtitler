@@ -17,8 +17,9 @@ Times are the file's: the stream's start time is the offset of everything
 recognised.
 
 A read that fails halfway can leave ffmpeg with exit code 0 and half of the
-sound. What it says is read however it ends (read_run), and the sound taken
-out is compared with the length the file says it has.
+sound. What it says is read however it ends (read_run). The sound taken out
+is also compared with the length the file says it has, and a shortfall is
+said in the log.
 """
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from .asr import SAMPLE_RATE, check_length, wav_seconds
+from .asr import SAMPLE_RATE, say_if_short, wav_seconds
 from .langs import iso1
 
 # Words in a stream's title that say it is not the dialogue a viewer hears.
@@ -105,7 +106,8 @@ def _lasts(stream: dict, tags: dict, fmt: dict) -> float | None:
     own = _seconds(stream.get("duration"))
     if own:
         return own
-    tagged = max((s for k, v in tags.items() if k.startswith("duration") and (s := _seconds(v))), default=None)
+    # The smallest: a cut or remuxed file can keep its longer source's tag beside its own.
+    tagged = min((s for k, v in tags.items() if k.startswith("duration") and (s := _seconds(v))), default=None)
     end = tagged or _seconds(fmt.get("duration"))
     if end is None:
         return None
@@ -168,7 +170,7 @@ def extract(path: str | Path, stream: AudioStream, wav: str | Path, readrate: fl
         sys.stderr.write(proc.stderr)
         proc.check_returncode()
         if stream.seconds:
-            check_length(wav_seconds(wav), stream.seconds)
+            say_if_short(wav_seconds(wav), stream.seconds)
     except Exception:
         Path(wav).unlink(missing_ok=True)
         raise

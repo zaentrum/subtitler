@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import time
 from dataclasses import asdict, dataclass, field
@@ -123,11 +124,14 @@ def not_present(rendition_dir: str | Path) -> list[tuple[float, float]]:
     return [(a, b) for a, b in ((0.0, before), (end, sum(s for _, s in segs))) if b > a]
 
 
-def check_length(got: float, want: float) -> None:
-    """Raise where the sound taken out is shorter than its source says by more than the last
-    samples and the drift of a long file's clocks."""
+def say_if_short(got: float, want: float) -> None:
+    """Say where the sound taken out is shorter than its source says by more than the last samples
+    and the drift of a long file's clocks. It fails nothing: a gap in the timestamps, a damaged
+    stretch or a length left over from a longer file make a whole read look short too, and a read
+    that failed is told by the tool's own words."""
     if got < want - max(1.0, 0.0002 * want):
-        raise RuntimeError(f"only {got:.1f} s of {want:.1f} s of sound were taken out")
+        print(f"{got:.1f} s of sound were taken out where the source says {want:.1f} s: going on with what "
+              "was taken out", file=sys.stderr)
 
 
 def first_pts(path: Path) -> float:
@@ -162,7 +166,7 @@ def extract(rendition_dir: str | Path, wav: str | Path, ffmpeg: str = "ffmpeg") 
     if proc.wait() != 0:
         raise RuntimeError(f"ffmpeg failed decoding {d}")
     lasts = dict(_playlist(d / "playlist.m3u8")[1])
-    check_length(wav_seconds(wav), sum(lasts[name] for name in segs))
+    say_if_short(wav_seconds(wav), sum(lasts[name] for name in segs))
     return offset
 
 
