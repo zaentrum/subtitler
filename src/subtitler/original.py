@@ -15,21 +15,47 @@ music and effects in the side channels quieter for speech recognition.
 
 Times are the file's: the stream's start time is the offset of everything
 recognised.
+
+A read that fails halfway can leave ffmpeg with exit code 0 and half of the
+sound. What it says is read however it ends (read_run), and the sound taken
+out is compared with the length the file says it has.
 """
 
 from __future__ import annotations
 
+import errno
 import json
+import os
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from .asr import SAMPLE_RATE
+from .asr import SAMPLE_RATE, check_length, wav_seconds
 from .langs import iso1
 
 # Words in a stream's title that say it is not the dialogue a viewer hears.
 _NOT_MAIN = ("commentary", "comment", "description", "descriptive", "described", "narration for the blind",
              "kommentar", "audiodeskription", "hörfilm")
+
+# A tool's words for a storage that fails, and ffmpeg's where a read of its own did.
+_READ_FAILED = (*(os.strerror(n) for n in (errno.EIO, errno.ESTALE, errno.ENOTCONN, errno.ETIMEDOUT,
+                                           errno.EHOSTDOWN, errno.EHOSTUNREACH, errno.ENETDOWN,
+                                           errno.ENETUNREACH, errno.ECONNRESET)), "Read error")
+
+
+class ReadFailed(RuntimeError):
+    """A tool said that reading or writing failed: what it made may be a part."""
+
+
+def read_run(cmd: list[str]) -> subprocess.CompletedProcess:
+    """A run of ffmpeg or ffprobe on a title's file, what it says read whatever its exit code."""
+    proc = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+    for line in proc.stderr.splitlines():
+        # ffmpeg's indented lines and headers repeat what the file says of itself.
+        if not line.startswith((" ", "\t", "Input #", "Output #")) and any(w in line for w in _READ_FAILED):
+            raise ReadFailed(f"{Path(cmd[0]).name} could not read the file: {line.strip()[-300:]}")
+    return proc
 
 
 @dataclass(frozen=True)
@@ -43,6 +69,7 @@ class AudioStream:
     title: str
     start: float  # seconds: the stream's first timestamp on the file's timeline
     other: bool = False  # flagged as commentary or audio description
+    seconds: float | None = None  # how long the file says the stream lasts
 
     @property
     def main(self) -> bool:
@@ -56,9 +83,34 @@ class AudioStream:
 
 
 def probe(path: str | Path, ffprobe: str = "ffprobe") -> dict:
-    out = subprocess.run([ffprobe, "-v", "error", "-print_format", "json", "-show_streams", "-show_format",
-                          str(path)], check=True, capture_output=True, text=True).stdout
-    return json.loads(out)
+    proc = read_run([ffprobe, "-v", "error", "-print_format", "json", "-show_streams", "-show_format", str(path)])
+    proc.check_returncode()
+    return json.loads(proc.stdout)
+
+
+def _seconds(value) -> float | None:
+    """A length as ffprobe writes it, "12.5" or "00:00:12.500000000"; None where it is none."""
+    try:
+        total = 0.0
+        for part in str(value).split(":"):
+            total = total * 60 + float(part)
+    except ValueError:
+        return None
+    return total if total > 0 else None
+
+
+def _lasts(stream: dict, tags: dict, fmt: dict) -> float | None:
+    """The stream's own duration; else its DURATION tag (Matroska) or the file's duration, both of
+    which count from the file's start and so hold the time before the stream begins."""
+    own = _seconds(stream.get("duration"))
+    if own:
+        return own
+    tagged = max((s for k, v in tags.items() if k.startswith("duration") and (s := _seconds(v))), default=None)
+    end = tagged or _seconds(fmt.get("duration"))
+    if end is None:
+        return None
+    late = (_seconds(stream.get("start_time")) or 0.0) - (_seconds(fmt.get("start_time")) or 0.0)
+    return end - max(0.0, late)
 
 
 def audio_streams(info: dict) -> list[AudioStream]:
@@ -76,7 +128,8 @@ def audio_streams(info: dict) -> list[AudioStream]:
                                codec=s.get("codec_name") or "", channels=int(s.get("channels") or 0),
                                layout=s.get("channel_layout") or "", default=bool(disp.get("default")),
                                title=(tags.get("title") or "").strip(), start=start,
-                               other=bool(disp.get("comment") or disp.get("visual_impaired"))))
+                               other=bool(disp.get("comment") or disp.get("visual_impaired")),
+                               seconds=_lasts(s, tags, info.get("format") or {})))
     return out
 
 
@@ -110,5 +163,13 @@ def extract(path: str | Path, stream: AudioStream, wav: str | Path, readrate: fl
         cmd += ["-readrate", f"{readrate:g}"]
     cmd += ["-i", str(path), "-map", f"0:{stream.index}", "-vn", "-sn", "-dn", *downmix(stream),
             "-ar", str(SAMPLE_RATE), "-c:a", "pcm_s16le", str(wav)]
-    subprocess.run(cmd, check=True)
+    try:
+        proc = read_run(cmd)
+        sys.stderr.write(proc.stderr)
+        proc.check_returncode()
+        if stream.seconds:
+            check_length(wav_seconds(wav), stream.seconds)
+    except Exception:
+        Path(wav).unlink(missing_ok=True)
+        raise
     return stream.start

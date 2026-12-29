@@ -80,6 +80,10 @@ class Runner:
         with tempfile.TemporaryDirectory() as tmp:
             wav = Path(tmp) / "audio.wav"
             offset = asr.extract(pkg.root / audio.dir, wav)
+            left = asr.not_present(pkg.root / audio.dir)
+            if left:
+                print("not transcribed, its segments are not there or not in one run: "
+                      + ", ".join(f"{a:.1f}-{b:.1f} s" for a, b in left), file=sys.stderr)
             lang = audio.language if audio.language not in (None, "zh") else None  # Chinese: Mandarin or Cantonese
             r = model.transcribe(str(wav), language=lang)
         r.offset = offset
@@ -91,6 +95,8 @@ class Runner:
                          "language_probability": round(r.language_probability, 3),
                          "audio_seconds": round(r.audio_seconds, 1), "seconds": round(r.seconds, 1),
                          "offset": round(offset, 3)}
+        if left:
+            self.asr_info["not_transcribed"] = [[round(a, 3), round(b, 3)] for a, b in left]
         print(f"transcribed {r.audio_seconds:.0f}s of audio ({detected}) in {r.seconds:.0f}s: "
               f"{len(self.transcript)} cues", file=sys.stderr)
 
