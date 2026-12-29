@@ -90,9 +90,11 @@ A read that fails halfway can leave ffmpeg with exit code 0 and a part of
 what it was to take out, so what ffmpeg and ffprobe say of an original is
 read however they end. Where they say a read failed, the title fails, in
 `extract` and in `job`, and nothing of that read is kept. The sound `job` and
-`run` take out is also held against the length the file or the rendition's
+`run` take out is also compared with the length the file or the rendition's
 playlist says it has: shorter by more than a second (0.02 % of a very long
-one), it is not transcribed. Of a package's rendition whose segments are not
+one), the log says so and the sound is transcribed as it is, for a healthy
+file can look short too (a gap in its timestamps, a damaged stretch, a length
+left over from a longer file). Of a package's rendition whose segments are not
 all there, `run` names the stretches it did not transcribe, in its log and in
 `subtitles.json` (`asr.not_transcribed`, seconds of the playlist).
 
