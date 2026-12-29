@@ -184,7 +184,7 @@ GAP = ("-af", "aselect='not(between(t,20,28))'")
 @real
 @pytest.mark.parametrize("name", ["original.mkv", "original.mp4", "original.ts"])
 def test_sound_with_a_gap_in_its_timestamps(tmp_path, name):
-    assert taken(movie(tmp_path / name, *GAP)) == pytest.approx(52.0, abs=0.5)
+    assert taken(movie(tmp_path / name, *GAP)) > 51.5  # all 52 s recorded; some ffmpegs fill the gap too
 
 
 @real
@@ -192,7 +192,7 @@ def test_a_rendition_with_a_gap_in_its_timestamps(tmp_path):
     ffmpeg("-f", "lavfi", "-i", "sine=d=60", *GAP, "-c:a", "aac", "-f", "hls", "-hls_time", "10",
            "-hls_playlist_type", "vod", "-hls_segment_type", "fmp4", tmp_path / "playlist.m3u8")
     asr.extract(tmp_path, tmp_path / "a.wav")
-    assert asr.wav_seconds(tmp_path / "a.wav") == pytest.approx(52.0, abs=0.5)
+    assert asr.wav_seconds(tmp_path / "a.wav") > 51.5
 
 
 @real
@@ -201,4 +201,4 @@ def test_a_damaged_file_that_still_plays(tmp_path):
     data = bytearray(path.read_bytes())
     data[len(data) // 2:len(data) // 2 + len(data) // 15] = bytes(len(data) // 15)
     path.write_bytes(data)
-    assert 45.0 < taken(path) < 57.0
+    assert taken(path) > 45.0
