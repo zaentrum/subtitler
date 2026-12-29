@@ -5,7 +5,7 @@ init.mp4 plus fMP4 segments), decoded by ffmpeg to 16 kHz mono. Its times
 are the title's: the first packet's timestamp (the segment's tfdt) is the
 offset of everything recognised. A partial copy of a package (the segments
 of a window) works the same way: the longest run of segments present is
-used.
+used, and what lies outside it is named (not_present).
 
 Two backends with the same output:
 - faster-whisper (CTranslate2): CPU here, CUDA on the GPU node; the target.
@@ -111,6 +111,25 @@ def present_run(rendition_dir: Path) -> tuple[str, list[str]]:
     return init, best
 
 
+def not_present(rendition_dir: str | Path) -> list[tuple[float, float]]:
+    """The stretches of the rendition, in seconds of its playlist, that lie outside the run of
+    segments extract() decodes."""
+    d = Path(rendition_dir)
+    _, run = present_run(d)
+    _, segs = _playlist(d / "playlist.m3u8")
+    first = [uri for uri, _ in segs].index(run[0])
+    before = sum(s for _, s in segs[:first])
+    end = before + sum(s for _, s in segs[first:first + len(run)])
+    return [(a, b) for a, b in ((0.0, before), (end, sum(s for _, s in segs))) if b > a]
+
+
+def check_length(got: float, want: float) -> None:
+    """Raise where the sound taken out is shorter than its source says by more than the last
+    samples and the drift of a long file's clocks."""
+    if got < want - max(1.0, 0.0002 * want):
+        raise RuntimeError(f"only {got:.1f} s of {want:.1f} s of sound were taken out")
+
+
 def first_pts(path: Path) -> float:
     out = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "packet=pts_time",
@@ -142,6 +161,8 @@ def extract(rendition_dir: str | Path, wav: str | Path, ffmpeg: str = "ffmpeg") 
         proc.stdin.close()
     if proc.wait() != 0:
         raise RuntimeError(f"ffmpeg failed decoding {d}")
+    lasts = dict(_playlist(d / "playlist.m3u8")[1])
+    check_length(wav_seconds(wav), sum(lasts[name] for name in segs))
     return offset
 
 

@@ -86,6 +86,16 @@ its own in (a text or image stream, not forced, not commentary: extract
 makes an image stream's text copy), and nothing at all for a title that has
 one in every language.
 
+A read that fails halfway can leave ffmpeg with exit code 0 and a part of
+what it was to take out, so what ffmpeg and ffprobe say of an original is
+read however they end. Where they say a read failed, the title fails, in
+`extract` and in `job`, and nothing of that read is kept. The sound `job` and
+`run` take out is also held against the length the file or the rendition's
+playlist says it has: shorter by more than a second (0.02 % of a very long
+one), it is not transcribed. Of a package's rendition whose segments are not
+all there, `run` names the stretches it did not transcribe, in its log and in
+`subtitles.json` (`asr.not_transcribed`, seconds of the playlist).
+
 ## Image subtitles: a text copy (OCR)
 
 Every app is to show a title's subtitles, and an image subtitle (PGS from a

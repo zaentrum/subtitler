@@ -35,6 +35,9 @@ it takes (origin "source": made by people, taken from the title's own file);
 `recognized`, the text copies of image streams, listed apart (origin
 "recognized", label "<its title> · OCR"); `left_out`, with why. Nothing is
 attached here.
+
+A read that fails can leave ffmpeg with exit code 0 and a part of the tracks:
+where it says so, the title fails and nothing of its read is kept.
 """
 
 from __future__ import annotations
@@ -43,7 +46,6 @@ import argparse
 import base64
 import io
 import json
-import subprocess
 import sys
 import tarfile
 import time
@@ -52,7 +54,7 @@ from pathlib import Path
 
 from . import __version__, script, vtt
 from .langs import Lang, iso1, parse_list
-from .original import probe
+from .original import probe, read_run
 
 TEXT_CODECS = {"subrip", "srt", "ass", "ssa", "webvtt", "mov_text", "text"}
 PGS_CODECS = {"hdmv_pgs_subtitle"}
@@ -188,7 +190,18 @@ def extract(path: str | Path, picks: list[Pick], folder: Path, readrate: float |
             ffmpeg: str = "ffmpeg") -> list[dict]:
     """The picked text streams in one read of the file, each to its WebVTT file (a failure is the
     title's, as it was); then the picked image streams' pictures (.sup, for the OCR step) in a read
-    of their own, whose failure leaves them out: the image streams left out, with why."""
+    of their own, whose failure leaves them out: the image streams left out, with why. A read ffmpeg
+    says failed (original.ReadFailed) is the title's in either, and leaves no file."""
+    try:
+        return _extract(path, picks, folder, readrate, ffmpeg)
+    except Exception:
+        for p in picks:
+            (folder / p.taken).unlink(missing_ok=True)
+        raise
+
+
+def _extract(path: str | Path, picks: list[Pick], folder: Path, readrate: float | None,
+             ffmpeg: str) -> list[dict]:
     head = [ffmpeg, "-nostdin", "-v", "error", "-y"] + (["-readrate", f"{readrate:g}"] if readrate else [])
     head += ["-i", str(path)]
     texts = [p for p in picks if not p.ocr]
@@ -196,7 +209,9 @@ def extract(path: str | Path, picks: list[Pick], folder: Path, readrate: float |
         cmd = list(head)
         for p in texts:
             cmd += ["-map", f"0:{p.stream.index}", "-c:s", "webvtt", "-f", "webvtt", str(folder / p.taken)]
-        subprocess.run(cmd, check=True)
+        proc = read_run(cmd)
+        sys.stderr.write(proc.stderr)
+        proc.check_returncode()
     images = [p for p in picks if p.ocr]
     if not images:
         return []
@@ -204,7 +219,7 @@ def extract(path: str | Path, picks: list[Pick], folder: Path, readrate: float |
     for p in images:  # the pictures as they are
         cmd += ["-map", f"0:{p.stream.index}", "-c:s", "copy", "-f", "sup", str(folder / p.taken)]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True)
+        proc = read_run(cmd)
         why = f"ffmpeg exited {proc.returncode}: {proc.stderr.strip()[-300:]}" if proc.returncode else None
     except OSError as e:
         why = str(e)
